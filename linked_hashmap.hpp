@@ -27,6 +27,71 @@ template<
 	class Hash = std::hash<Key>, 
 	class Equal = std::equal_to<Key>
 > class linked_hashmap {
+private:
+	struct Node {
+		typename linked_hashmap::value_type data;
+		Node* next_hash;
+		Node* prev_hash;
+		Node* next_order;
+		Node* prev_order;
+		
+		Node(const typename linked_hashmap::value_type& val) 
+			: data(val), next_hash(nullptr), prev_hash(nullptr),
+			  next_order(nullptr), prev_order(nullptr) {}
+	};
+	
+	Node** table;
+	size_t capacity;
+	size_t size_;
+	double load_factor;
+	
+	Node* head;
+	Node* tail;
+	
+	Hash hash_func;
+	Equal equal_func;
+	
+	size_t get_index(const Key& key) const {
+		return hash_func(key) % capacity;
+	}
+	
+	Node* find_node(const Key& key) const {
+		size_t index = get_index(key);
+		Node* current = table[index];
+		while (current) {
+			if (equal_func(current->data.first, key)) {
+				return current;
+			}
+			current = current->next_hash;
+		}
+		return nullptr;
+	}
+	
+	void ensure_capacity() {
+		if (size_ >= capacity * load_factor) {
+			size_t new_capacity = capacity * 2;
+			Node** new_table = new Node*[new_capacity];
+			for (size_t i = 0; i < new_capacity; i++) {
+				new_table[i] = nullptr;
+			}
+			
+			// Reinsert all elements into new table
+			for (Node* node = head; node; node = node->next_order) {
+				size_t new_index = hash_func(node->data.first) % new_capacity;
+				node->next_hash = new_table[new_index];
+				node->prev_hash = nullptr;
+				if (new_table[new_index]) {
+					new_table[new_index]->prev_hash = node;
+				}
+				new_table[new_index] = node;
+			}
+			
+			delete[] table;
+			table = new_table;
+			capacity = new_capacity;
+		}
+	}
+	
 public:
 	/**
 	 * the internal type of data.
@@ -35,31 +100,13 @@ public:
 	 */
 	typedef pair<const Key, T> value_type;
  
-	/**
-	 * see BidirectionalIterator at CppReference for help.
-	 *
-	 * if there is anything wrong throw invalid_iterator.
-	 *     like it = linked_hashmap.begin(); --it;
-	 *       or it = linked_hashmap.end(); ++end();
-	 */
 	class const_iterator;
 	class iterator {
 	private:
-		/**
-		 * TODO add data members
-		 *   just add whatever you want.
-		 */
+		Node* current;
+		const linked_hashmap* container;
+		
 	public:
-		// The following code is written for the C++ type_traits library.
-		// Type traits is a C++ feature for describing certain properties of a type.
-		// For instance, for an iterator, iterator::value_type is the type that the 
-		// iterator points to. 
-		// STL algorithms and containers may use these type_traits (e.g. the following 
-		// typedef) to work properly. 
-		// See these websites for more information:
-		// https://en.cppreference.com/w/cpp/header/type_traits
-		// About value_type: https://blog.csdn.net/u014299153/article/details/72419713
-		// About iterator_category: https://en.cppreference.com/w/cpp/iterator
 		using difference_type = std::ptrdiff_t;
 		using value_type = typename linked_hashmap::value_type;
 		using pointer = value_type*;
@@ -67,166 +114,402 @@ public:
 		using iterator_category = std::output_iterator_tag;
 
 
-		iterator() {
-			// TODO
+		iterator(Node* node = nullptr, const linked_hashmap* cont = nullptr)
+			: current(node), container(cont) {}
+			
+		iterator(const iterator &other) 
+			: current(other.current), container(other.container) {}
+			
+		iterator operator++(int) {
+			iterator temp = *this;
+			if (!current) {
+				throw invalid_iterator();
+			}
+			current = current->next_order;
+			return temp;
 		}
-		iterator(const iterator &other) {
-			// TODO
+		
+		iterator & operator++() {
+			if (!current) {
+				throw invalid_iterator();
+			}
+			current = current->next_order;
+			return *this;
 		}
-		/**
-		 * TODO iter++
-		 */
-		iterator operator++(int) {}
-		/**
-		 * TODO ++iter
-		 */
-		iterator & operator++() {}
-		/**
-		 * TODO iter--
-		 */
-		iterator operator--(int) {}
-		/**
-		 * TODO --iter
-		 */
-		iterator & operator--() {}
-		/**
-		 * a operator to check whether two iterators are same (pointing to the same memory).
-		 */
-		value_type & operator*() const {}
-		bool operator==(const iterator &rhs) const {}
-		bool operator==(const const_iterator &rhs) const {}
-		/**
-		 * some other operator for iterator.
-		 */
-		bool operator!=(const iterator &rhs) const {}
-		bool operator!=(const const_iterator &rhs) const {}
+		
+		iterator operator--(int) {
+			iterator temp = *this;
+			if (!current) {
+				// Decrementing from end() goes to last element
+				if (container && container->tail) {
+					current = container->tail;
+				} else {
+					throw invalid_iterator();
+				}
+			} else {
+				current = current->prev_order;
+				if (!current) {
+					// Cannot decrement past begin()
+					throw invalid_iterator();
+				}
+			}
+			return temp;
+		}
+		
+		iterator & operator--() {
+			if (!current) {
+				// Decrementing from end() goes to last element
+				if (container && container->tail) {
+					current = container->tail;
+				} else {
+					throw invalid_iterator();
+				}
+			} else {
+				current = current->prev_order;
+				if (!current) {
+					// Cannot decrement past begin()
+					throw invalid_iterator();
+				}
+			}
+			return *this;
+		}
+		
+		value_type & operator*() const {
+			if (!current) throw invalid_iterator();
+			return current->data;
+		}
+		
+		bool operator==(const iterator &rhs) const {
+			return current == rhs.current;
+		}
+		
+		bool operator==(const const_iterator &rhs) const;
+		
+		bool operator!=(const iterator &rhs) const {
+			return current != rhs.current;
+		}
+		
+		bool operator!=(const const_iterator &rhs) const;
 
-		/**
-		 * for the support of it->first. 
-		 * See <http://kelvinh.github.io/blog/2013/11/20/overloading-of-member-access-operator-dash-greater-than-symbol-in-cpp/> for help.
-		 */
-		value_type* operator->() const noexcept {}
+		value_type* operator->() const {
+			if (!current) throw invalid_iterator();
+			return &(current->data);
+		}
+		
+		friend class linked_hashmap;
+		friend class const_iterator;
 	};
  
 	class const_iterator {
-		// it should has similar member method as iterator.
-		//  and it should be able to construct from an iterator.
-		private:
-			// data members.
-		public:
-			const_iterator() {
-				// TODO
+	private:
+		const Node* current;
+		const linked_hashmap* container;
+		
+	public:
+		const_iterator(const Node* node = nullptr, const linked_hashmap* cont = nullptr)
+			: current(node), container(cont) {}
+			
+		const_iterator(const const_iterator &other)
+			: current(other.current), container(other.container) {}
+			
+		const_iterator(const iterator &other)
+			: current(other.current), container(other.container) {}
+			
+		const_iterator operator++(int) {
+			const_iterator temp = *this;
+			if (!current) {
+				throw invalid_iterator();
 			}
-			const_iterator(const const_iterator &other) {
-				// TODO
+			current = current->next_order;
+			return temp;
+		}
+		
+		const_iterator & operator++() {
+			if (!current) {
+				throw invalid_iterator();
 			}
-			const_iterator(const iterator &other) {
-				// TODO
+			current = current->next_order;
+			return *this;
+		}
+		
+		const_iterator operator--(int) {
+			const_iterator temp = *this;
+			if (!current) {
+				// Decrementing from end() goes to last element
+				if (container && container->tail) {
+					current = container->tail;
+				} else {
+					throw invalid_iterator();
+				}
+			} else {
+				current = current->prev_order;
+				if (!current) {
+					// Cannot decrement past begin()
+					throw invalid_iterator();
+				}
 			}
-			// And other methods in iterator.
-			// And other methods in iterator.
-			// And other methods in iterator.
+			return temp;
+		}
+		
+		const_iterator & operator--() {
+			if (!current) {
+				// Decrementing from end() goes to last element
+				if (container && container->tail) {
+					current = container->tail;
+				} else {
+					throw invalid_iterator();
+				}
+			} else {
+				current = current->prev_order;
+				if (!current) {
+					// Cannot decrement past begin()
+					throw invalid_iterator();
+				}
+			}
+			return *this;
+		}
+		
+		const value_type & operator*() const {
+			if (!current) throw invalid_iterator();
+			return current->data;
+		}
+		
+		const value_type* operator->() const {
+			if (!current) throw invalid_iterator();
+			return &(current->data);
+		}
+		
+		bool operator==(const iterator &rhs) const {
+			return current == rhs.current;
+		}
+		
+		bool operator==(const const_iterator &rhs) const {
+			return current == rhs.current;
+		}
+		
+		bool operator!=(const iterator &rhs) const {
+			return current != rhs.current;
+		}
+		
+		bool operator!=(const const_iterator &rhs) const {
+			return current != rhs.current;
+		}
+		
+		friend class linked_hashmap;
 	};
  
-	/**
-	 * TODO two constructors
-	 */
-	linked_hashmap() {}
-	linked_hashmap(const linked_hashmap &other) {}
+	linked_hashmap() 
+		: capacity(8), size_(0), load_factor(0.75), head(nullptr), tail(nullptr) {
+		table = new Node*[capacity];
+		for (size_t i = 0; i < capacity; i++) {
+			table[i] = nullptr;
+		}
+	}
+	
+	linked_hashmap(const linked_hashmap &other) 
+		: capacity(other.capacity), size_(0), load_factor(other.load_factor), 
+		  head(nullptr), tail(nullptr) {
+		table = new Node*[capacity];
+		for (size_t i = 0; i < capacity; i++) {
+			table[i] = nullptr;
+		}
+		
+		// Copy all elements
+		for (Node* node = other.head; node; node = node->next_order) {
+			insert(node->data);
+		}
+	}
  
-	/**
-	 * TODO assignment operator
-	 */
-	linked_hashmap & operator=(const linked_hashmap &other) {}
+	linked_hashmap & operator=(const linked_hashmap &other) {
+		if (this == &other) return *this;
+		
+		clear();
+		delete[] table;
+		
+		capacity = other.capacity;
+		size_ = 0;
+		load_factor = other.load_factor;
+		head = tail = nullptr;
+		
+		table = new Node*[capacity];
+		for (size_t i = 0; i < capacity; i++) {
+			table[i] = nullptr;
+		}
+		
+		// Copy all elements
+		for (Node* node = other.head; node; node = node->next_order) {
+			insert(node->data);
+		}
+		
+		return *this;
+	}
  
-	/**
-	 * TODO Destructors
-	 */
-	~linked_hashmap() {}
+	~linked_hashmap() {
+		clear();
+		delete[] table;
+	}
  
-	/**
-	 * TODO
-	 * access specified element with bounds checking
-	 * Returns a reference to the mapped value of the element with key equivalent to key.
-	 * If no such element exists, an exception of type `index_out_of_bound'
-	 */
-	T & at(const Key &key) {}
-	const T & at(const Key &key) const {}
+	T & at(const Key &key) {
+		Node* node = find_node(key);
+		if (!node) throw index_out_of_bound();
+		return node->data.second;
+	}
+	
+	const T & at(const Key &key) const {
+		const Node* node = find_node(key);
+		if (!node) throw index_out_of_bound();
+		return node->data.second;
+	}
  
-	/**
-	 * TODO
-	 * access specified element 
-	 * Returns a reference to the value that is mapped to a key equivalent to key,
-	 *   performing an insertion if such key does not already exist.
-	 */
-	T & operator[](const Key &key) {}
+	T & operator[](const Key &key) {
+		Node* node = find_node(key);
+		if (node) {
+			return node->data.second;
+		}
+		
+		// Insert default value
+		pair<iterator, bool> result = insert(value_type(key, T()));
+		return result.first.current->data.second;
+	}
  
-	/**
-	 * behave like at() throw index_out_of_bound if such key does not exist.
-	 */
-	const T & operator[](const Key &key) const {}
+	const T & operator[](const Key &key) const {
+		return at(key);
+	}
  
-	/**
-	 * return a iterator to the beginning
-	 */
-	iterator begin() {}
-	const_iterator cbegin() const {}
+	iterator begin() {
+		return iterator(head, this);
+	}
+	
+	const_iterator cbegin() const {
+		return const_iterator(head, this);
+	}
  
-	/**
-	 * return a iterator to the end
-	 * in fact, it returns past-the-end.
-	 */
-	iterator end() {}
-	const_iterator cend() const {}
+	iterator end() {
+		return iterator(nullptr, this);
+	}
+	
+	const_iterator cend() const {
+		return const_iterator(nullptr, this);
+	}
  
-	/**
-	 * checks whether the container is empty
-	 * return true if empty, otherwise false.
-	 */
-	bool empty() const {}
+	bool empty() const {
+		return size_ == 0;
+	}
  
-	/**
-	 * returns the number of elements.
-	 */
-	size_t size() const {}
+	size_t size() const {
+		return size_;
+	}
  
-	/**
-	 * clears the contents
-	 */
-	void clear() {}
+	void clear() {
+		Node* current = head;
+		while (current) {
+			Node* next = current->next_order;
+			delete current;
+			current = next;
+		}
+		
+		head = tail = nullptr;
+		size_ = 0;
+		
+		for (size_t i = 0; i < capacity; i++) {
+			table[i] = nullptr;
+		}
+	}
  
-	/**
-	 * insert an element.
-	 * return a pair, the first of the pair is
-	 *   the iterator to the new element (or the element that prevented the insertion), 
-	 *   the second one is true if insert successfully, or false.
-	 */
-	pair<iterator, bool> insert(const value_type &value) {}
+	pair<iterator, bool> insert(const value_type &value) {
+		ensure_capacity();
+		
+		Node* existing = find_node(value.first);
+		if (existing) {
+			return pair<iterator, bool>(iterator(existing, this), false);
+		}
+		
+		Node* new_node = new Node(value);
+		
+		// Insert into hash table
+		size_t index = get_index(value.first);
+		new_node->next_hash = table[index];
+		new_node->prev_hash = nullptr;
+		if (table[index]) {
+			table[index]->prev_hash = new_node;
+		}
+		table[index] = new_node;
+		
+		// Insert into order list (at end)
+		if (!head) {
+			head = tail = new_node;
+		} else {
+			new_node->prev_order = tail;
+			tail->next_order = new_node;
+			tail = new_node;
+		}
+		
+		size_++;
+		return pair<iterator, bool>(iterator(new_node, this), true);
+	}
  
-	/**
-	 * erase the element at pos.
-	 *
-	 * throw if pos pointed to a bad element (pos == this->end() || pos points an element out of this)
-	 */
-	void erase(iterator pos) {}
+	void erase(iterator pos) {
+		if (pos == end() || pos.container != this) {
+			throw invalid_iterator();
+		}
+		
+		Node* node = pos.current;
+		if (!node) throw invalid_iterator();
+		
+		// Remove from hash table
+		size_t index = get_index(node->data.first);
+		
+		if (node->prev_hash) {
+			node->prev_hash->next_hash = node->next_hash;
+		} else {
+			table[index] = node->next_hash;
+		}
+		
+		if (node->next_hash) {
+			node->next_hash->prev_hash = node->prev_hash;
+		}
+		
+		// Remove from order list
+		if (node->prev_order) {
+			node->prev_order->next_order = node->next_order;
+		} else {
+			head = node->next_order;
+		}
+		
+		if (node->next_order) {
+			node->next_order->prev_order = node->prev_order;
+		} else {
+			tail = node->prev_order;
+		}
+		
+		delete node;
+		size_--;
+	}
  
-	/**
-	 * Returns the number of elements with key 
-	 *   that compares equivalent to the specified argument,
-	 *   which is either 1 or 0 
-	 *     since this container does not allow duplicates.
-	 */
-	size_t count(const Key &key) const {}
+	size_t count(const Key &key) const {
+		return find_node(key) ? 1 : 0;
+	}
  
-	/**
-	 * Finds an element with key equivalent to key.
-	 * key value of the element to search for.
-	 * Iterator to an element with key equivalent to key.
-	 *   If no such element is found, past-the-end (see end()) iterator is returned.
-	 */
-	iterator find(const Key &key) {}
-	const_iterator find(const Key &key) const {}
+	iterator find(const Key &key) {
+		Node* node = find_node(key);
+		return iterator(node, this);
+	}
+	
+	const_iterator find(const Key &key) const {
+		const Node* node = find_node(key);
+		return const_iterator(node, this);
+	}
 };
+
+template<class Key, class T, class Hash, class Equal>
+bool linked_hashmap<Key, T, Hash, Equal>::iterator::operator==(const const_iterator &rhs) const {
+	return current == rhs.current;
+}
+
+template<class Key, class T, class Hash, class Equal>
+bool linked_hashmap<Key, T, Hash, Equal>::iterator::operator!=(const const_iterator &rhs) const {
+	return current != rhs.current;
+}
 
 }
 
